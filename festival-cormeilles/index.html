@@ -135,7 +135,7 @@ if(/clean/.test(location.search))document.documentElement.classList.add('clean')
 if(!window.THREE){document.getElementById('err').style.display='flex';return}
 const canvas=document.getElementById('c');
 let renderer;
-try{renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'})}catch(e){document.getElementById('err').style.display='flex';return}
+try{renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance',logarithmicDepthBuffer:true})}catch(e){document.getElementById('err').style.display='flex';return}
 const MOB=(window.matchMedia&&matchMedia('(pointer:coarse)').matches)||innerWidth<900;
 renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,MOB?1.5:2));
 let ENV=null;try{if(THREE.RoomEnvironment){const pm=new THREE.PMREMGenerator(renderer);ENV=pm.fromScene(new THREE.RoomEnvironment(),.04).texture;pm.dispose()}}catch(e){}
@@ -143,6 +143,7 @@ renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
 const scene=new THREE.Scene();scene.background=new THREE.Color(0x0a0720);
 scene.fog=new THREE.Fog(0x0a0720,120,260);
 const cam=new THREE.PerspectiveCamera(38,1,0.3,500);
+const MAXANI=Math.min(16,renderer.capabilities.getMaxAnisotropy()||1);
 const ctl=new THREE.OrbitControls(cam,canvas);
 ctl.enableDamping=true;ctl.dampingFactor=.08;ctl.maxPolarAngle=Math.PI/2-0.03;ctl.minDistance=3;ctl.maxDistance=160;ctl.screenSpacePanning=false;
 ctl.touches={ONE:THREE.TOUCH.ROTATE,TWO:THREE.TOUCH.DOLLY_PAN};
@@ -151,7 +152,7 @@ const C=[26.8,0,12];
 const HEMI=new THREE.HemisphereLight(0xffffff,0x6a60b0,.95);scene.add(HEMI);
 const sun=new THREE.DirectionalLight(0xffffff,.55);sun.position.set(14,60,40);sun.target.position.set(26.8,0,12);scene.add(sun,sun.target);
 sun.castShadow=true;sun.shadow.mapSize.set(MOB?1024:2048,MOB?1024:2048);
-Object.assign(sun.shadow.camera,{left:-34,right:34,top:26,bottom:-26,near:5,far:140});sun.shadow.bias=-0.0006;
+Object.assign(sun.shadow.camera,{left:-34,right:34,top:26,bottom:-26,near:5,far:140});sun.shadow.bias=-0.0004;sun.shadow.normalBias=0.025;
 
 /* ---------- helpers ---------- */
 const col=c=>new THREE.Color(c);
@@ -189,10 +190,10 @@ function flush(){
     (pi?L2G:scene).add(im)});boxes[k]=[]}}
 
 /* ---------- rendu premium : textures, halos, flaques de lumière ---------- */
-function cvTex(w,h,draw,rep){const cv=document.createElement('canvas');cv.width=w;cv.height=h;draw(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;if(rep)t.repeat.set(rep[0],rep[1]);t.anisotropy=8;return t}
+function cvTex(w,h,draw,rep){const cv=document.createElement('canvas');cv.width=w;cv.height=h;draw(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.wrapS=t.wrapT=THREE.RepeatWrapping;if(rep)t.repeat.set(rep[0],rep[1]);t.anisotropy=MAXANI;return t}
 let _sd=11;const rnd=()=>(_sd=(_sd*16807)%2147483647)/2147483647;
 // parquet : lames de 15 cm, 1 tuile = 2,4 m
-const PARQUET=cvTex(1024,1024,(x,S)=>{const pw=S/16;x.fillStyle='#2a1a10';x.fillRect(0,0,S,S);
+const PARQUET=cvTex(1024,1024,(x,S)=>{const pw=S/16;x.fillStyle='#33200f';x.fillRect(0,0,S,S);
   for(let r=0;r<16;r++){let xx=-rnd()*S*.6;while(xx<S){const L=S*(.3+rnd()*.32),hu=20+rnd()*10,sa=26+rnd()*12,li=15+rnd()*9;
     [xx,xx+S].forEach(x0=>{x.fillStyle=`hsl(${hu},${sa}%,${li}%)`;x.fillRect(x0+1,r*pw+1,L-2,pw-2);
       for(let k=0;k<5;k++){x.strokeStyle=`hsla(${hu},${sa}%,${li-8}%,.35)`;x.lineWidth=1+rnd()*1.5;x.beginPath();const y=r*pw+4+rnd()*(pw-8);x.moveTo(x0+2,y);x.bezierCurveTo(x0+L*.3,y+rnd()*4-2,x0+L*.6,y+rnd()*4-2,x0+L-2,y+rnd()*3-1.5);x.stroke()}
@@ -280,7 +281,7 @@ D.doors.forEach(d=>{scene.add(flat(rr(d.b,.05),DC[d.k],.025,{op:.28,basic:true})
 }
 /* ---------- habillage 2 Lives ---------- */
 const FONT='700 %px Oswald,"Arial Narrow",Arial,sans-serif';
-function itex(src){const t=new THREE.Texture();const im=new Image();im.onload=()=>{t.image=im;t.needsUpdate=true;dirty=true};im.src=src;t.anisotropy=4;return t}
+function itex(src){const t=new THREE.Texture();const im=new Image();im.onload=()=>{t.image=im;t.needsUpdate=true;dirty=true};im.src=src;t.anisotropy=MAXANI;return t}
 
 // écrans de jeu : images réelles (photos 2 Lives / visuels du Drive) et écrans génériques dessinés pour les jeux sans visuel
 const GTX={};
@@ -312,14 +313,14 @@ function gameTex(k){if(GTX[k])return GTX[k];
      x.fillStyle='rgba(0,0,0,.45)';x.fillRect(16,16,150,36);x.fillStyle='#fff';x.font='700 22px Arial';x.fillText('15 - 30',40,42)}};
   return GTX[k]=tex(512,288,D2[k]||D2.retro)}
 const SHA={};function liveTex(k){if(k==='fc'||k==='retro')return SHA[k]||(SHA[k]=animTex(k+'A',384,216));if(k==='smash')return SHA.f||(SHA.f=animTex('fight',384,216));
-  if(/^mk/.test(k)&&SCR[k]){const t=new THREE.Texture();t.anisotropy=4;let o=IMC[k];if(!o){o=IMC[k]={im:new Image(),ts:[]};o.im.onload=()=>{o.ts.forEach(u=>{u.image=o.im;u.needsUpdate=true});dirty=true};o.im.src=SCR[k]}
+  if(/^mk/.test(k)&&SCR[k]){const t=new THREE.Texture();t.anisotropy=MAXANI;let o=IMC[k];if(!o){o=IMC[k]={im:new Image(),ts:[]};o.im.onload=()=>{o.ts.forEach(u=>{u.image=o.im;u.needsUpdate=true});dirty=true};o.im.src=SCR[k]}
     if(o.im.complete&&o.im.naturalWidth){t.image=o.im;t.needsUpdate=true}else o.ts.push(t);PANS.push({t,seed:Math.random()*100});return t}return gameTex(k)}
 const PANS=[],IMC={};
 function screenPlane(x,y,z,dx,dz,w,h,k){const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:liveTex(k)}));m.position.set(x,y,z);m.rotation.y=Math.atan2(dx,dz);scene.add(m);return m}
 
 // écrans animés (le jeu « tourne ») : rendu original façon rythme VR, danse et tapis de danse, sans visuel d'éditeur
 const ANIM=[];
-function animTex(kind,W,H){W=W||640;H=H||360;const cv=document.createElement('canvas');cv.width=W;cv.height=H;const x=cv.getContext('2d'),t=new THREE.CanvasTexture(cv);t.anisotropy=4;const o={kind,x,t,w:W,h:H,seed:Math.random()*100};ANIM.push(o);drawAnim(o,0);return t}
+function animTex(kind,W,H){W=W||640;H=H||360;const cv=document.createElement('canvas');cv.width=W;cv.height=H;const x=cv.getContext('2d'),t=new THREE.CanvasTexture(cv);t.anisotropy=MAXANI;const o={kind,x,t,w:W,h:H,seed:Math.random()*100};ANIM.push(o);drawAnim(o,0);return t}
 function arrowPath(x,cx,cy,s,rot){x.save();x.translate(cx,cy);x.rotate(rot);x.beginPath();x.moveTo(0,-s);x.lineTo(s,0);x.lineTo(s*.42,0);x.lineTo(s*.42,s);x.lineTo(-s*.42,s);x.lineTo(-s*.42,0);x.lineTo(-s,0);x.closePath();x.restore()}
 
 // finale sur scène : combat de plateforme original (personnages inventés), partagé entre l'écran géant et les joueurs
@@ -467,7 +468,7 @@ function drawAnim(o,T){if(o.kind==='sf'){drawSF(o,T);o.t.needsUpdate=true;return
   x.fillStyle='#fff';x.font='800 22px Arial';const ly=['♪ dance all night ♪','♪ hands up high ♪','♪ feel the beat ♪'][Math.floor(t/3)%3];x.fillText(ly,24,h-18)}
  o.t.needsUpdate=true}
 let animLast=0;function animTick(now){if(now-animLast<(MOB?80:40))return false;animLast=now;ANIM.forEach(o=>drawAnim(o,now));if(typeof PANS!=='undefined')PANS.forEach((o,i)=>{const t=now/1000+o.seed;o.t.repeat.set(.82,.82);o.t.offset.set(.09+.08*Math.sin(t*.23),.09+.07*Math.sin(t*.31+i))});if(typeof PEOPLE!=='undefined')PEOPLE.forEach(p=>window.__pose(p,now/1000));return true}
-function tex(w,h,draw){const cv=document.createElement('canvas');cv.width=w;cv.height=h;draw(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.anisotropy=4;return t}
+function tex(w,h,draw){const cv=document.createElement('canvas');cv.width=w;cv.height=h;draw(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.anisotropy=MAXANI;return t}
 const logoImg=new Image();const logoReady=new Promise(r=>{logoImg.onload=r;logoImg.onerror=r;setTimeout(r,3000)});logoImg.src=LOGO;
 function word(x,cx,cy,px){const w=px*3.5,h=w*184/408;try{x.drawImage(logoImg,cx-w/2,cy-h/2,w,h)}catch(e){}}
 function buildBrand(){
@@ -519,7 +520,7 @@ function buildBrand(){
       stand43(cx,cz+.1,0,1,null,animTex(/RING/.test(s.n)?'ringfitA':'sportsA'))})}
   // espace photo : Mario gonflable géant 3 m (photo détourée du gonflable 2 Lives), potelets chromés et cordon rouge
   {const z=D.zones.find(q=>q.c==='#ff8ad0').b,cx=(z[0]+z[2])/2,cz=(z[1]+z[3])/2;
-    const img=new Image();img.onload=()=>{const t=new THREE.Texture(img);t.needsUpdate=true;t.anisotropy=8;
+    const img=new Image();img.onload=()=>{const t=new THREE.Texture(img);t.needsUpdate=true;t.anisotropy=MAXANI;
       const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,transparent:true,alphaTest:.35}));const H=3.0;sp.scale.set(H*img.width/img.height,H,1);sp.center.set(.5,0);sp.position.set(cx-.15,.02,cz);scene.add(sp);
       const sh=new THREE.Mesh(new THREE.CircleGeometry(.9,32),new THREE.MeshBasicMaterial({color:0x000000,transparent:true,opacity:.35,depthWrite:false}));sh.rotation.x=-Math.PI/2;sh.position.set(cx-.15,.011,cz);scene.add(sh);dirty=true};img.src=MARIO;
     const P=[[z[0]+.15,z[1]+.25],[z[2]-.1,z[1]+.25],[z[2]-.1,cz-.6],[z[2]-.1,cz+.6],[z[2]-.1,z[3]-.25],[z[0]+.15,z[3]-.25]];
@@ -602,7 +603,7 @@ function steerAt(i,t){return .55*Math.sin(t*.85+i*1.9)+.25*Math.sin(t*2.3+i)+.08
  const joint=(par,x,y,z)=>{const g=new THREE.Group();g.position.set(x,y,z);par.add(g);return g};
  function limb(par,x,y,z,l1,l2,r,c1,c2,end){const a=joint(par,x,y,z);part('cyl',c1,r,l1,r,0,-l1/2,0,a);part('sph',c1,r,r,r,0,0,0,a);
    const b=joint(a,0,-l1,0);part('cyl',c2,r*.9,l2,r*.9,0,-l2/2,0,b);part('sph',c2,r*.9,r*.9,r*.9,0,0,0,b);const e=joint(b,0,-l2,0);if(end)end(e);return[a,b,e]}
- const JERSEY=(()=>{const mk=(w,h,f)=>{const cv=document.createElement('canvas');cv.width=w;cv.height=h;f(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.anisotropy=4;return t};
+ const JERSEY=(()=>{const mk=(w,h,f)=>{const cv=document.createElement('canvas');cv.width=w;cv.height=h;f(cv.getContext('2d'),w,h);const t=new THREE.CanvasTexture(cv);t.anisotropy=MAXANI;return t};
    return{back:mk(256,192,(x,w,h)=>{x.clearRect(0,0,w,h);x.fillStyle='#fff';x.textAlign='center';x.font='800 72px Arial Black,Arial';x.fillText('STAFF',w/2,h*.72);x.font='700 26px Arial';x.fillText('2 LIVES',w/2,h*.3)}),
      logo:mk(128,48,(x,w,h)=>{x.clearRect(0,0,w,h);x.fillStyle='#fff';x.font='800 30px Arial';x.textAlign='center';x.fillText('2LIVES',w/2,h*.72)})}})();
  const STAFFK=['caster','staffdesk','staffwalk'];
@@ -913,7 +914,7 @@ function build2LCS(){const img=new Image();img.onload=()=>{const W=4.0,H=2.5,G=n
    [-1,1].forEach(k=>B(k*(W/2+.04),y1+bh/2,0,.05,bh+.1,.05,'#30303c'))}
   const _n0=G.children.length;
   // table des dotations 2LCS : 1er trophée imprimé 3D + casque gaming, 2e figurine + jeu vidéo, 3e figurine (podiums or / argent / bronze)
-  {const tz=1.0,y=.75,cv=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.anisotropy=8;return t};
+  {const tz=1.0,y=.75,cv=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.anisotropy=MAXANI;return t};
    const MS=(c,o)=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.5,envMap:ENV,envMapIntensity:.6},o||{}));
    const add=(geo,mat,x,yy,z,par)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,yy,z);m.castShadow=true;(par||G).add(m);return m};
    // table, housse noire et façade brandée
@@ -975,7 +976,7 @@ function build2LCS(){const img=new Image();img.onload=()=>{const W=4.0,H=2.5,G=n
   // support trophée noir mat (plaque laiton 2LCS) + trophée 2LCS de la grande finale (prototype V2, 50 cm)
   {const MS=(c,o)=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.45,envMap:ENV,envMapIntensity:.6},o||{}));
    const add=(geo,mat,x,yy,z,par)=>{const m=new THREE.Mesh(geo,mat);m.position.set(x,yy,z);m.castShadow=true;(par||G).add(m);return m};
-   const cv=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.anisotropy=8;return t};
+   const cv=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.anisotropy=MAXANI;return t};
    const px=0,pz2=1.05,PH=1.0;
    add(new THREE.BoxGeometry(.42,.04,.42),MS('#0c0c10',{roughness:.6}),px,.02,pz2);add(new THREE.BoxGeometry(.38,PH-.06,.38),MS('#111116',{roughness:.7}),px,.04+(PH-.06)/2,pz2);add(new THREE.BoxGeometry(.42,.03,.42),MS('#0c0c10',{roughness:.35}),px,PH-.005,pz2);
    add(new THREE.BoxGeometry(.4,.008,.4),new THREE.MeshBasicMaterial({color:0xff2030}),px,PH-.024,pz2);
@@ -1007,7 +1008,7 @@ function build2LCS(){const img=new Image();img.onload=()=>{const W=4.0,H=2.5,G=n
 // totem tubulaire 2,30 x 2,40 m (visuel Mario non reproduit) : sur la scène, à droite du plateau, en biais face au public
 const TUB={x:47.7,z:19.2,phi:-2.09};
 function buildTub(){const img=new Image();img.onload=()=>{const W=2.3,H=2.4,G=new THREE.Group();
-  const t=new THREE.Texture(img);t.needsUpdate=true;t.anisotropy=8;t.generateMipmaps=true;t.minFilter=THREE.LinearMipmapLinearFilter;
+  const t=new THREE.Texture(img);t.needsUpdate=true;t.anisotropy=MAXANI;t.generateMipmaps=true;t.minFilter=THREE.LinearMipmapLinearFilter;
   const p=new THREE.Mesh(new THREE.PlaneGeometry(W,H),new THREE.MeshBasicMaterial({map:t,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));p.position.set(0,.08+H/2,.04);G.add(p);
   const M=c=>new THREE.MeshStandardMaterial({color:c,roughness:.6}),B=(x,y,z,sx,sy,sz,c)=>{const m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),M(c));m.position.set(x,y,z);m.castShadow=true;G.add(m)};
   B(0,.08+H/2,-.02,W,H,.06,'#14142a');[-1,1].forEach(k=>B(k*(W/2-.25),.02,-.02,.06,.04,.5,'#2a2a3a'));
@@ -1021,7 +1022,7 @@ function mkLabels(){D.labels.forEach(l=>{const fs=40,cv=document.createElement('
   x.fillStyle='rgba(10,7,30,.82)';x.fill();x.strokeStyle=l.c;x.globalAlpha=.55;x.lineWidth=2;x.stroke();x.globalAlpha=1;
   x.fillStyle=l.c;x.beginPath();x.arc(22+dot/2,H/2,dot/2,0,7);x.fill();
   x.fillStyle='#fff';x.textBaseline='middle';x.textAlign='left';x.fillText(l.s,pl,H/2+2);
-  const t=new THREE.CanvasTexture(cv);t.anisotropy=4;const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false,transparent:true,sizeAttenuation:false}));
+  const t=new THREE.CanvasTexture(cv);t.anisotropy=MAXANI;const sp=new THREE.Sprite(new THREE.SpriteMaterial({map:t,depthTest:false,transparent:true,sizeAttenuation:false}));
   const h=.0165;sp.userData.s=[h*cv.width/H,h];sp.scale.set(h*cv.width/H,h,1);sp.center.set(.5,0);
   sp.position.set(l.x,/SCÈNE/.test(l.s)?HS+4.4:2.4,l.z);sp.renderOrder=10;labels.add(sp)});dirty=true}
 (document.fonts&&document.fonts.load?Promise.race([document.fonts.load('700 46px Oswald'),new Promise(r=>setTimeout(r,2500))]):Promise.resolve()).then(()=>logoReady).then(()=>{buildBrand();buildArch();build2LCS();buildTub();mkLabels()},()=>{buildBrand();buildArch();build2LCS();buildTub();mkLabels()});
