@@ -788,7 +788,7 @@ This typically indicates that your device does not have a healthy Internet conne
         set: function (d) { return run(function () { return FB.setDoc(ref, clean(d)); }); },
         update: function (d) { return run(function () { return FB.updateDoc(ref, clean(d)); }); },
         delete: function () { return run(function () { return FB.deleteDoc(ref); }); },
-        get: function () { return FB.getDoc(ref).then(function (s) { return { exists: s.exists(), data: function () { return s.data(); } }; }, function (e) { throw sErr(e); }); },
+        get: function () { return FB.getDoc(ref).then(function (s) { return { exists: s.exists(), fromCache: !!(s.metadata && s.metadata.fromCache), data: function () { return s.data(); } }; }, function (e) { throw sErr(e); }); },
         // bail partagé (un seul appareil écrit les sauvegardes automatiques)
         acquire: function (o) {
           return FB.runTransaction(fs, function (tx) {
@@ -1517,6 +1517,9 @@ var REJ = lsGet('2lt-rejected', []); // écritures refusées par la base : gard�
 if (!Array.isArray(REJ)) REJ = [];
 function heartbeat() { try { localStorage.setItem(HBKEY, String(Date.now())); } catch (e) {} }
 heartbeat();
+try { localStorage.removeItem('2lt-closed-' + TAB); } catch (e) {} // rechargement : l'onglet reprend sa propre file
+window.addEventListener('pagehide', function (e) { if (e && e.persisted) return; try { saveQ(); localStorage.setItem('2lt-closed-' + TAB, String(Date.now())); } catch (x) {} });
+window.addEventListener('pageshow', function (e) { if (e && e.persisted) try { localStorage.removeItem('2lt-closed-' + TAB); } catch (x) {} });
 function adoptOrphans() {
   var got = 0;
   try {
@@ -1526,9 +1529,14 @@ function adoptOrphans() {
       if (!k) return;
       var legacy = k === '2lt-outbox-v1';
       if (!legacy && (k.indexOf('2lt-ob-') !== 0 || k === QKEY)) return;
-      if (!legacy && now - Number(localStorage.getItem('2lt-hb-' + k.slice(7)) || 0) < 30000) return; // onglet encore ouvert
+      if (!legacy) {
+        // Un onglet en arrière-plan sur tablette est gelé : il ne bat plus, mais il vit encore et renverra sa file à son réveil.
+        // On ne reprend donc que la file d'un onglet fermé (marqué à la fermeture), ou silencieux depuis 5 min (onglet jeté par le système). Un tirage ancien rejoué ensuite est arrêté par lancStale.
+        var id = k.slice(7), hb = Number(localStorage.getItem('2lt-hb-' + id)) || 0, closed = Number(localStorage.getItem('2lt-closed-' + id)) || 0;
+        if (closed ? now - hb < 10000 : now - hb < 300000) return;
+      }
       var ops = []; try { ops = JSON.parse(localStorage.getItem(k) || '[]') || []; } catch (e) {}
-      localStorage.removeItem(k); if (!legacy) localStorage.removeItem('2lt-hb-' + k.slice(7));
+      localStorage.removeItem(k); if (!legacy) { localStorage.removeItem('2lt-hb-' + k.slice(7)); localStorage.removeItem('2lt-closed-' + k.slice(7)); }
       // saisies plus anciennes que les nôtres : elles passent avant celles qui ne sont pas encore parties
       var at = S && S.pumping ? 1 : 0, add = [];
       ops.forEach(function (op) { if (op && op.path && op.op) { add.push({ path: op.path, op: op.op, data: op.data }); if (!OV[op.path]) OV[op.path] = op.op === 'delete' ? { del: true } : { data: op.data }; got++; } });
@@ -1609,6 +1617,39 @@ function pump() {
   var op = Q[0], ref, my = ++sendSeq; op.sid = my;
   var live = function () { return op.sid === my && Q[0] === op; };
   try { ref = S.db.doc(op.path); } catch (e) { Q.shift(); reject(op, 'chemin'); saveQ(); S.pumping = false; scheduleUpdate(); pump(); return; }
+  if (lancOp(op)) { // lancement, annulation ou restauration : vérifiés contre la base juste avant l'envoi
+    var chk = function (cur) {
+      if (!live()) return;
+      if (lancStale(op, cur)) {
+        Q.shift(); if (!Q.some(function (o) { return o.path === op.path; })) delete OV[op.path]; saveQ();
+        toast('Ce tournoi a été relancé ou annulé sur un autre appareil entre-temps : cette ancienne action n’a pas été envoyée.', true);
+        S.pumping = false; scheduleUpdate(); pump(); return;
+      }
+      send(op, ref, my, live);
+    };
+    var wait = function () { if (!live()) return; S.netErr = 'unavailable'; S.pumping = false; scheduleUpdate(); setTimeout(pump, backoff); backoff = Math.min(backoff * 2, 30000); };
+    if (!ref.get) { var cp0 = op.path.slice(0, op.path.lastIndexOf('/')); chk((SV[cp0] || {})[op.path.slice(op.path.lastIndexOf('/') + 1)] || null); return; }
+    var gp; try { gp = ref.get(); } catch (e) { gp = Promise.reject(e); }
+    gp.then(function (s) { if (s && s.fromCache) return wait(); chk(s && s.exists ? (typeof s.data === 'function' ? s.data() : s.data) : null); }, wait);
+    return;
+  }
+  send(op, ref, my, live);
+}
+/* Écritures qui changent le tirage d'un tournoi (champ lancement) ou sa génération (gen, +1 à chaque annulation ou restauration). */
+function lancOp(op) { return /^tournaments\/[^/]+$/.test(op.path) && op.op !== 'delete' && !!op.data && ('lancement' in op.data || 'gen' in op.data); }
+/* Ancienne action, venue d'un onglet resté en veille ou d'une file reprise : elle remettrait un tirage dépassé.
+   Un renvoi de la même action (déjà appliquée) passe ; un lancement doit viser la génération actuelle, sans autre tirage en place ;
+   une annulation ou une restauration doit partir de la génération actuelle. */
+function lancStale(op, cur) {
+  if (!cur) return false;
+  var d = op.data, g = Number(cur.gen) || 0, L = cur.lancement || null;
+  var nl = 'lancement' in d ? d.lancement || null : L, ng = 'gen' in d ? Number(d.gen) || 0 : g;
+  if (ng === g && ((!nl && !L) || (nl && L && nl.at === L.at))) return false;
+  if ('gen' in d) return ng !== g + 1;
+  if (nl) return (Number(nl.gen) || 0) !== g || (!!L && L.at !== nl.at);
+  return !!L && L.gen != null; // annulation venue d'un onglet à l'ancien code, alors qu'un tirage récent (avec génération) est en place
+}
+function send(op, ref, my, live) {
   op.sentAt = Date.now();
   var pr;
   try { pr = op.op === 'delete' ? ref.delete() : op.op === 'merge' ? ref.update(op.data) : ref.set(op.data); } catch (e) { pr = Promise.reject({ code: 'unavailable' }); }
@@ -2676,6 +2717,8 @@ function shuffle(a) {
 /* Lancement d'un tournoi ouvert aux DM : on ferme d'abord les inscriptions par message (Make répond « fermé » aux suivants),
    on importe les dernières reçues, puis on tire le tableau. Aucun joueur ne reçoit « tu es inscrit » sans être dans le tableau. */
 function launch(t) {
+  if (!t || t.lancement || (t.statut && t.statut !== 'inscriptions')) return;
+  if (!subsLoaded(t)) { toast('Liste des joueurs pas encore reçue sur cet appareil : réessaie dans quelques secondes.', true); return; }
   if (HOST) { if (t.dmOuvert === true) setDMfb(t, false); launchNow(t); return; }
   if (t.dmCode && t.dmSession && S.mcp && lsGet('2lt-make-ok', false) && !S.launching) {
     S.launching = t.id; toast('Fermeture des inscriptions Instagram et dernière synchronisation…');
@@ -2693,7 +2736,7 @@ function launchNow(t) {
   var f = { format: t.format || (t.jeu === 'mk' ? 'mk' : 'se'), bo: Number(t.bo) || 1, boFinale: Number(t.boFinale) || Number(t.bo) || 1,
     petiteFinale: t.petiteFinale !== false, finaleScene: !!t.finaleScene, poolTaille: Number(t.poolTaille) || 4, poolQualifies: Number(t.poolQualifies) || 2,
     mkTaille: Number(t.mkTaille) || 4, mkQualifies: Number(t.mkQualifies) || 2 };
-  var lanc = { at: Date.now(), ordre: ids, f: f };
+  var lanc = { at: Date.now(), ordre: ids, f: f, gen: Number(t.gen) || 0 };
   patch('tournaments/' + t.id, { statut: 'en_cours', lancement: lanc });
   setTimeout(function () { autoAssign(t.id); }, 50);
   location.hash = '#t--' + t.id + '--matchs';
@@ -2786,7 +2829,10 @@ function restoreT(tid, data) {
     Object.keys(have).forEach(function (k) { if (!want[k]) remove(cp + '/' + k); });
     Object.keys(want).forEach(function (k) { if (JSON.stringify(have[k]) !== JSON.stringify(want[k])) put(cp + '/' + k, want[k]); });
   });
-  put('tournaments/' + tid, data.t);
+  // nouvelle génération : une ancienne action (lancement ou annulation) restée en attente sur un autre appareil ne passe plus
+  var nt = Object.assign({}, data.t), gen = Math.max(Number(cur && cur.gen) || 0, Number(nt.gen) || 0) + 1;
+  nt.gen = gen; if (nt.lancement) nt.lancement = Object.assign({}, nt.lancement, { gen: gen });
+  put('tournaments/' + tid, nt);
   delete autoMark[tid];
   return true;
 }
@@ -2966,7 +3012,7 @@ function cleanupArchives() {
 function resetT(t) {
   if (!subsLoaded(t) || !backupT(t, 'avant annulation du lancement')) { toast('Sauvegarde impossible pour l’instant : rien n’a été effacé. Réessaie dans quelques secondes.', true); return; }
   var paths = subPaths(t.id).filter(function (p) { return p.indexOf('/joueurs/') < 0; });
-  patch('tournaments/' + t.id, { lancement: null, fin: null, statut: 'inscriptions' });
+  patch('tournaments/' + t.id, { lancement: null, fin: null, statut: 'inscriptions', gen: (Number(t.gen) || 0) + 1 });
   paths.forEach(function (p) { remove(p); });
   toast('Lancement annulé. Une sauvegarde a été faite : Restaurer, sur la page de l’événement.');
 }
@@ -3784,7 +3830,7 @@ function importDump(d, force) {
   });
   return { ecrits: n, gardes: skip };
 }
-window.__2lt = { importDump: importDump, reconcileDM: reconcileDM, planImport: planImport, planSt: planSt, qb: function () { return QB.length; }, archiveT: archiveT, REJ: REJ, TAB: TAB, autoBackups: autoBackups, adoptOrphans: adoptOrphans, localSnap: localSnap, S: S, OV: OV, heal: healConflicts, canAutoCall: canAutoCall, view: view, docv: docv, Q: Q, resolveT: resolveT, tById: tById, tournoisOf: tournoisOf, eventLoad: eventLoad, joueursOf: joueursOf, pKeys: pKeys, nm: nm, dmLink: dmLink, setDM: setDM };
+window.__2lt = { restoreT: restoreT, lancStale: lancStale, importDump: importDump, reconcileDM: reconcileDM, planImport: planImport, planSt: planSt, qb: function () { return QB.length; }, archiveT: archiveT, REJ: REJ, TAB: TAB, autoBackups: autoBackups, adoptOrphans: adoptOrphans, localSnap: localSnap, S: S, OV: OV, heal: healConflicts, canAutoCall: canAutoCall, view: view, docv: docv, Q: Q, resolveT: resolveT, tById: tById, tournoisOf: tournoisOf, eventLoad: eventLoad, joueursOf: joueursOf, pKeys: pKeys, nm: nm, dmLink: dmLink, setDM: setDM };
 boot();
 })();
 </script>
